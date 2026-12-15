@@ -277,3 +277,55 @@ def test_main_window_writes_to_configured_data_dir(qapp, tmp_path):
     assert window.quarantine_dir == data_dir / "quarantine"
     assert window.log_path == data_dir / "logs" / "attachmentguard.log"
     window.close()
+
+
+def test_main_window_search_and_verdict_filters(qapp, monkeypatch, tmp_path):
+    monkeypatch.setattr("ui.main_window.get_recent_scans", lambda limit=50: [])
+    window = MainWindow(
+        root=tmp_path,
+        scan_manager=ScanManager(),
+        data_dir=tmp_path / "data",
+    )
+    window.table_model.add_result(
+        {"file": "invoice.pdf", "verdict": "ALLOW", "sha256": "abc123", "reasons": []}
+    )
+    window.table_model.add_result(
+        {"file": "suspicious.exe", "verdict": "BLOCK", "sha256": "def456", "reasons": ["blocked"]}
+    )
+    window._refresh_summary()
+
+    window.verdict_filter.setCurrentIndex(4)
+    assert window.results_proxy.rowCount() == 1
+    assert window.results_proxy.index(0, 0).data() == "suspicious.exe"
+    assert window.blocked_value.text() == "1"
+
+    window.verdict_filter.setCurrentIndex(0)
+    window.search_input.setText("abc123")
+    assert window.results_proxy.rowCount() == 1
+    assert window.results_proxy.index(0, 0).data() == "invoice.pdf"
+    window.close()
+
+
+def test_main_window_shows_selected_scan_details(qapp, monkeypatch, tmp_path):
+    monkeypatch.setattr("ui.main_window.get_recent_scans", lambda limit=50: [])
+    window = MainWindow(
+        root=tmp_path,
+        scan_manager=ScanManager(),
+        data_dir=tmp_path / "data",
+    )
+    window.table_model.add_result(
+        {
+            "file": "suspicious.exe",
+            "file_path": "C:/Downloads/suspicious.exe",
+            "verdict": "QUARANTINE",
+            "reasons": ["ClamAV signatures are missing"],
+        }
+    )
+    window._refresh_summary()
+    window.table_view.setCurrentIndex(window.results_proxy.index(0, 0))
+
+    assert "QUARANTINE" in window.detail_title.text()
+    assert "ClamAV signatures are missing" in window.detail_summary.text()
+    assert "C:/Downloads/suspicious.exe" in window.detail_summary.text()
+    assert window.total_value.text() == "1"
+    window.close()

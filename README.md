@@ -31,7 +31,7 @@ Windows may show a SmartScreen warning for a newly downloaded app. Only run rele
 
 ## What you will see
 
-The results table shows each file, its verdict, size, SHA-256 hash, detected type, reasons, scan time, and whether it was quarantined.
+The dashboard summarizes scanned, allowed, review, and blocked files. Its results table shows each file, its verdict, size, SHA-256 hash, detected type, reasons, scan time, and whether it was quarantined. Search by file, hash, type, or reason, or filter by verdict. Previously recorded results are loaded when the app starts. Selecting a row shows the full explanation and file location.
 
 | Verdict | Meaning | What to do |
 |---|---|---|

@@ -1,14 +1,18 @@
 from pathlib import Path
 from typing import Optional
 
-from PyQt6.QtCore import QFileSystemWatcher, QTimer, QUrl
+from PyQt6.QtCore import QFileSystemWatcher, QSortFilterProxyModel, Qt, QTimer, QUrl
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
     QAbstractItemView,
+    QComboBox,
     QFileDialog,
+    QFrame,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QProgressBar,
     QPushButton,
@@ -23,6 +27,34 @@ from core.paths import resource_dir, user_data_dir
 from core.scan_history import get_recent_scans
 from ui.scan_table_model import ScanTableModel
 from workers.scan_manager import ScanManager
+
+
+class ScanResultsProxy(QSortFilterProxyModel):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._query = ""
+        self._verdict = "ALL"
+        self.setDynamicSortFilter(True)
+
+    def set_query(self, query: str) -> None:
+        self._query = query.casefold().strip()
+        self.invalidateFilter()
+
+    def set_verdict(self, verdict: str) -> None:
+        self._verdict = verdict
+        self.invalidateFilter()
+
+    def filterAcceptsRow(self, source_row, source_parent) -> bool:
+        model = self.sourceModel()
+        verdict = str(model.index(source_row, 1, source_parent).data() or "")
+        if self._verdict != "ALL" and verdict != self._verdict:
+            return False
+        if not self._query:
+            return True
+        return any(
+            self._query in str(model.index(source_row, column, source_parent).data() or "").casefold()
+            for column in range(model.columnCount(source_parent))
+        )
 
 
 class MainWindow(QMainWindow):
@@ -44,42 +76,159 @@ class MainWindow(QMainWindow):
         self._pending_file_paths: set[str] = set()
 
         self.setWindowTitle("AttachmentGuard")
-        self.resize(1100, 650)
+        self.resize(1280, 820)
+        self.setMinimumSize(900, 620)
+        self.setStyleSheet(self._style_sheet())
 
-        central = QWidget()
+        central = QWidget(self)
+        central.setObjectName("appRoot")
         self.setCentralWidget(central)
         layout = QVBoxLayout(central)
+        layout.setContentsMargins(28, 22, 28, 16)
+        layout.setSpacing(16)
 
-        button_row = QHBoxLayout()
-        self.folder_btn = QPushButton("Select Folder to Monitor")
+        header = QHBoxLayout()
+        header.setSpacing(14)
+        brand_mark = QLabel("AG")
+        brand_mark.setObjectName("brandMark")
+        brand_mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        brand_mark.setFixedSize(48, 48)
+        header.addWidget(brand_mark)
+        brand_titles = QVBoxLayout()
+        brand_titles.setSpacing(1)
+        title = QLabel("AttachmentGuard")
+        title.setObjectName("appTitle")
+        subtitle = QLabel("A safer checkpoint for the files you receive")
+        subtitle.setObjectName("mutedText")
+        brand_titles.addWidget(title)
+        brand_titles.addWidget(subtitle)
+        header.addLayout(brand_titles)
+        header.addStretch(1)
+
+        clamav = getattr(scan_manager, "clamav", None) if scan_manager is not None else None
+        if scan_manager is None:
+            config_path = self.data_dir / "config.ini"
+            if not config_path.exists():
+                config_path = self.root / "config.ini"
+            clamav = build_clamav_service(config_path)
+        self.clamav_label = QLabel(
+            "●  ClamAV enabled" if clamav is not None else "●  ClamAV disabled"
+        )
+        self.clamav_label.setObjectName("engineBadge")
+        self.clamav_label.setProperty("clamavEnabled", clamav is not None)
+        header.addWidget(self.clamav_label, 0, Qt.AlignmentFlag.AlignRight)
+        layout.addLayout(header)
+
+        monitor_card = QFrame()
+        monitor_card.setObjectName("surfaceCard")
+        monitor_layout = QGridLayout(monitor_card)
+        monitor_layout.setContentsMargins(20, 16, 20, 16)
+        monitor_layout.setHorizontalSpacing(14)
+        monitor_layout.setVerticalSpacing(7)
+        monitor_heading = QLabel("Folder monitoring")
+        monitor_heading.setObjectName("sectionTitle")
+        self.folder_label = QLabel("No folder selected")
+        self.folder_label.setObjectName("folderPath")
+        self.folder_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.folder_label.setToolTip("Choose a folder to scan existing files and monitor new or changed files.")
+        monitor_layout.addWidget(monitor_heading, 0, 0, 1, 2)
+        monitor_layout.addWidget(self.folder_label, 1, 0, 1, 2)
+
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        self.folder_btn = QPushButton("Choose folder")
+        self.folder_btn.setObjectName("primaryButton")
         self.folder_btn.clicked.connect(self.select_folder)
-        button_row.addWidget(self.folder_btn)
-
-        self.open_report_btn = QPushButton("Open Report")
-        self.open_report_btn.clicked.connect(self._open_selected_report)
-        button_row.addWidget(self.open_report_btn)
-
-        self.stop_btn = QPushButton("Stop Monitoring")
+        actions.addWidget(self.folder_btn)
+        self.stop_btn = QPushButton("Stop monitoring")
+        self.stop_btn.setObjectName("secondaryButton")
         self.stop_btn.clicked.connect(self._stop_monitoring)
         self.stop_btn.setEnabled(False)
-        button_row.addWidget(self.stop_btn)
-        layout.addLayout(button_row)
+        actions.addWidget(self.stop_btn)
+        monitor_layout.addLayout(actions, 0, 2, 2, 1, Qt.AlignmentFlag.AlignRight)
+        layout.addWidget(monitor_card)
 
-        self.folder_label = QLabel("No folder selected")
-        layout.addWidget(self.folder_label)
+        metrics = QHBoxLayout()
+        metrics.setSpacing(12)
+        self.total_value = self._add_metric(metrics, "Scanned files", "0", "neutral")
+        self.safe_value = self._add_metric(metrics, "Allowed", "0", "safe")
+        self.review_value = self._add_metric(metrics, "Needs attention", "0", "warning")
+        self.blocked_value = self._add_metric(metrics, "Blocked", "0", "danger")
+        layout.addLayout(metrics)
+
+        results_header = QHBoxLayout()
+        results_header.setSpacing(10)
+        results_title = QLabel("Scan results")
+        results_title.setObjectName("sectionTitle")
+        results_header.addWidget(results_title)
+        results_header.addStretch(1)
+        self.search_input = QLineEdit()
+        self.search_input.setObjectName("searchInput")
+        self.search_input.setPlaceholderText("Search file, hash, type, or reason")
+        self.search_input.setClearButtonEnabled(True)
+        self.search_input.setFixedWidth(290)
+        results_header.addWidget(self.search_input)
+        self.verdict_filter = QComboBox()
+        self.verdict_filter.setObjectName("verdictFilter")
+        self.verdict_filter.addItem("All verdicts", "ALL")
+        for verdict in ("ALLOW", "WARN", "QUARANTINE", "BLOCK"):
+            self.verdict_filter.addItem(verdict.title(), verdict)
+        self.verdict_filter.setFixedWidth(155)
+        results_header.addWidget(self.verdict_filter)
+        self.open_report_btn = QPushButton("Open report")
+        self.open_report_btn.setObjectName("secondaryButton")
+        self.open_report_btn.clicked.connect(self._open_selected_report)
+        results_header.addWidget(self.open_report_btn)
+        layout.addLayout(results_header)
 
         self.table_model = ScanTableModel()
+        self.results_proxy = ScanResultsProxy(self)
+        self.results_proxy.setSourceModel(self.table_model)
         self.table_view = QTableView()
-        self.table_view.setModel(self.table_model)
+        self.table_view.setObjectName("resultsTable")
+        self.table_view.setModel(self.results_proxy)
         self.table_view.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table_view.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table_view.doubleClicked.connect(self._open_selected_report)
-        self.table_view.horizontalHeader().setStretchLastSection(True)
-        self.table_view.horizontalHeader().setSectionResizeMode(
-            QHeaderView.ResizeMode.ResizeToContents
-        )
+        self.table_view.setAlternatingRowColors(True)
+        self.table_view.setShowGrid(False)
+        self.table_view.setSortingEnabled(True)
+        self.table_view.horizontalHeader().setStretchLastSection(False)
+        self.table_view.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        self.table_view.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        for column, width in {
+            0: 160,
+            1: 110,
+            2: 90,
+            3: 210,
+            4: 170,
+            6: 155,
+            7: 115,
+        }.items():
+            self.table_view.setColumnWidth(column, width)
         self.table_view.verticalHeader().setVisible(False)
-        layout.addWidget(self.table_view)
+        self.table_view.verticalHeader().setDefaultSectionSize(38)
+        layout.addWidget(self.table_view, 1)
+        self.table_view.selectionModel().currentRowChanged.connect(self._on_result_selected)
+        self.search_input.textChanged.connect(self.results_proxy.set_query)
+        self.verdict_filter.currentIndexChanged.connect(
+            lambda _index: self.results_proxy.set_verdict(self.verdict_filter.currentData())
+        )
+
+        detail_card = QFrame()
+        detail_card.setObjectName("detailCard")
+        detail_layout = QVBoxLayout(detail_card)
+        detail_layout.setContentsMargins(16, 12, 16, 12)
+        detail_layout.setSpacing(4)
+        self.detail_title = QLabel("Scan details")
+        self.detail_title.setObjectName("detailTitle")
+        self.detail_summary = QLabel("Select a result to see its explanation and file location.")
+        self.detail_summary.setObjectName("mutedText")
+        self.detail_summary.setWordWrap(True)
+        self.detail_summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        detail_layout.addWidget(self.detail_title)
+        detail_layout.addWidget(self.detail_summary)
+        layout.addWidget(detail_card)
 
         self._watch_timer = QTimer(self)
         self._watch_timer.setSingleShot(True)
@@ -91,28 +240,23 @@ class MainWindow(QMainWindow):
         self._file_watch_timer.timeout.connect(self._flush_file_queue)
 
         self.progress_bar = QProgressBar()
+        self.progress_bar.setObjectName("scanProgress")
         self.progress_bar.setRange(0, 100)
-        layout.addWidget(self.progress_bar)
 
         self.pending_label = QLabel("Queued: 0")
-        layout.addWidget(self.pending_label)
-
         self.quarantine_label = QLabel(f"Quarantine: {self.quarantine_dir}")
-        layout.addWidget(self.quarantine_label)
-
-        clamav = getattr(scan_manager, "clamav", None) if scan_manager is not None else None
-        if scan_manager is None:
-            config_path = self.data_dir / "config.ini"
-            if not config_path.exists():
-                config_path = self.root / "config.ini"
-            clamav = build_clamav_service(config_path)
-        clamav_status = "enabled" if clamav is not None else "disabled"
-        self.clamav_label = QLabel(f"ClamAV: {clamav_status}")
-        layout.addWidget(self.clamav_label)
+        footer = QHBoxLayout()
+        footer.addWidget(self.progress_bar, 1)
+        footer.addWidget(self.pending_label)
+        footer.addSpacing(10)
+        footer.addWidget(self.quarantine_label)
+        layout.addLayout(footer)
 
         self.status_bar = QStatusBar()
         self.setStatusBar(self.status_bar)
+        self.status_bar.setObjectName("statusBar")
         self.status_bar.showMessage("Ready")
+        self.status_bar.setSizeGripEnabled(False)
         self._load_scan_history()
 
         self._watcher = QFileSystemWatcher(self)
@@ -137,6 +281,82 @@ class MainWindow(QMainWindow):
         self.scan_manager.folder_scan_finished.connect(self._on_folder_scan_finished)
         self.scan_manager.folder_scan_failed.connect(self._on_folder_scan_failed)
         self.scan_manager.queue_size_changed.connect(self._on_queue_size_changed)
+
+    @staticmethod
+    def _style_sheet() -> str:
+        return """
+            QWidget#appRoot { background: #f4f7fb; color: #17243b; font-family: "Segoe UI"; font-size: 10pt; }
+            QLabel#brandMark { background: #1959c7; color: white; border-radius: 13px; font-size: 16pt; font-weight: 700; }
+            QLabel#appTitle { color: #14213a; font-size: 21pt; font-weight: 700; }
+            QLabel#mutedText { color: #75839a; font-size: 9pt; }
+            QLabel#sectionTitle { color: #182743; font-size: 12pt; font-weight: 700; }
+            QLabel#folderPath { color: #33425c; font-size: 10pt; }
+            QLabel#engineBadge { background: #edf1f7; color: #627087; border-radius: 12px; padding: 7px 12px; font-size: 9pt; font-weight: 600; }
+            QLabel#engineBadge[clamavEnabled="true"] { background: #e6f6ef; color: #16794d; }
+            QFrame#surfaceCard, QFrame#metricCard, QFrame#detailCard { background: white; border: 1px solid #e3e9f2; border-radius: 12px; }
+            QFrame#metricCard { min-height: 82px; }
+            QLabel#metricCaption { color: #75839a; font-size: 9pt; }
+            QLabel#metricValue { color: #17243b; font-size: 22pt; font-weight: 700; }
+            QLabel#metricValue[sentiment="safe"] { color: #16835d; }
+            QLabel#metricValue[sentiment="warning"] { color: #bd7411; }
+            QLabel#metricValue[sentiment="danger"] { color: #c23b45; }
+            QLineEdit#searchInput, QComboBox#verdictFilter { background: white; border: 1px solid #dce4ef; border-radius: 8px; padding: 8px 10px; color: #263650; }
+            QLineEdit#searchInput:focus, QComboBox#verdictFilter:focus { border: 1px solid #4b83dc; }
+            QPushButton { border-radius: 8px; padding: 9px 14px; font-weight: 600; }
+            QPushButton#primaryButton { background: #1959c7; color: white; border: 1px solid #1959c7; }
+            QPushButton#primaryButton:hover { background: #124ba9; }
+            QPushButton#secondaryButton { background: white; color: #34445d; border: 1px solid #dce4ef; }
+            QPushButton#secondaryButton:hover { background: #f2f6fc; }
+            QPushButton:disabled { background: #eef1f5; color: #a2adbd; border-color: #e5e9ef; }
+            QTableView#resultsTable { background: white; alternate-background-color: #f8fafd; border: 1px solid #e3e9f2; border-radius: 10px; selection-background-color: #e8f0ff; selection-color: #17243b; }
+            QTableView#resultsTable::item { padding: 5px 8px; border: none; }
+            QHeaderView::section { background: #f7f9fc; color: #718099; border: none; border-bottom: 1px solid #e3e9f2; padding: 10px 8px; font-weight: 600; }
+            QLabel#detailTitle { color: #263650; font-weight: 700; }
+            QProgressBar#scanProgress { background: #e7edf5; border: none; border-radius: 4px; height: 8px; text-align: center; }
+            QProgressBar#scanProgress::chunk { background: #3775d4; border-radius: 4px; }
+            QStatusBar#statusBar { background: transparent; color: #718099; }
+        """
+
+    @staticmethod
+    def _add_metric(layout: QHBoxLayout, caption: str, initial_value: str, sentiment: str) -> QLabel:
+        card = QFrame()
+        card.setObjectName("metricCard")
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(15, 11, 15, 10)
+        card_layout.setSpacing(0)
+        caption_label = QLabel(caption)
+        caption_label.setObjectName("metricCaption")
+        value_label = QLabel(initial_value)
+        value_label.setObjectName("metricValue")
+        value_label.setProperty("sentiment", sentiment)
+        card_layout.addWidget(caption_label)
+        card_layout.addWidget(value_label)
+        layout.addWidget(card, 1)
+        return value_label
+
+    def _refresh_summary(self) -> None:
+        verdicts = [
+            str(self.table_model.verdict_at(row) or "").upper()
+            for row in range(self.table_model.rowCount())
+        ]
+        self.total_value.setText(str(len(verdicts)))
+        self.safe_value.setText(str(verdicts.count("ALLOW")))
+        self.review_value.setText(str(verdicts.count("WARN") + verdicts.count("QUARANTINE")))
+        self.blocked_value.setText(str(verdicts.count("BLOCK")))
+
+    def _on_result_selected(self, current, _previous) -> None:
+        if not current.isValid():
+            self.detail_title.setText("Scan details")
+            self.detail_summary.setText("Select a result to see its explanation and file location.")
+            return
+        source_index = self.results_proxy.mapToSource(current)
+        result = self.table_model.result_at(source_index.row()) or {}
+        verdict = str(result.get("verdict", "UNKNOWN")).upper()
+        reasons = result.get("reasons") or []
+        explanation = "; ".join(str(reason) for reason in reasons) or "No issues detected."
+        file_path = result.get("file_path") or result.get("path") or "File location unavailable"
+        self.detail_title.setText(f"{verdict}  ·  {result.get('file', 'unknown')}")
+        self.detail_summary.setText(f"{explanation}\n{file_path}")
 
     def select_folder(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Select Folder to Monitor")
@@ -202,6 +422,7 @@ class MainWindow(QMainWindow):
                 )
         except Exception:
             self.status_bar.showMessage("Scan history could not be loaded")
+        self._refresh_summary()
 
     def _on_folder_scan_finished(self, folder: str, files: list) -> None:
         self._watch_directory(folder)
@@ -230,6 +451,7 @@ class MainWindow(QMainWindow):
             if original:
                 self._retired_paths.add(str(Path(original)))
         self.table_model.add_result(result)
+        self._refresh_summary()
         self.table_view.resizeColumnToContents(0)
         verdict = result.get("verdict", "ALLOW")
         file_name = result.get("file", "unknown")
@@ -249,12 +471,13 @@ class MainWindow(QMainWindow):
         self.pending_label.setText(f"Queued: {count}")
 
     def _open_selected_report(self) -> None:
-        index = self.table_view.currentIndex()
-        if not index.isValid():
+        proxy_index = self.table_view.currentIndex()
+        if not proxy_index.isValid():
             self.status_bar.showMessage("Select a scan result first")
             return
 
-        report_path = self.table_model.report_path(index.row())
+        source_index = self.results_proxy.mapToSource(proxy_index)
+        report_path = self.table_model.report_path(source_index.row())
         if not report_path:
             self.status_bar.showMessage("No report is available for this result")
             return
@@ -276,6 +499,10 @@ class MainWindow(QMainWindow):
 
     def _stop_monitoring(self) -> None:
         self.scan_manager.stop()
+        self._watch_timer.stop()
+        self._file_watch_timer.stop()
+        self._pending_folder_paths.clear()
+        self._pending_file_paths.clear()
         self._clear_watch_paths()
         self._known_files.clear()
         self._retired_paths.clear()

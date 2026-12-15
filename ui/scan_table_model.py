@@ -74,6 +74,11 @@ class ScanTableModel(QAbstractTableModel):
             return self._results[row].get("verdict")
         return None
 
+    def result_at(self, row: int) -> Optional[dict[str, Any]]:
+        if 0 <= row < len(self._results):
+            return self._results[row]
+        return None
+
     def clear(self) -> None:
         self.beginResetModel()
         self._rows.clear()
@@ -92,14 +97,10 @@ class ScanTableModel(QAbstractTableModel):
             result.get("scanned_at", ""),
             "Quarantined" if result.get("quarantined") else "Retained",
         ]
-        meta = {
-            "verdict": result.get("verdict", "ALLOW"),
-            "report_path": result.get("report_path", ""),
-        }
         if emit:
             position = len(self._rows)
             self.beginInsertRows(QModelIndex(), position, position)
         self._rows.append(row)
-        self._results.append(meta)
+        self._results.append(dict(result))
         if emit:
             self.endInsertRows()
