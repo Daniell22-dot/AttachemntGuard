@@ -48,3 +48,10 @@ def test_detects_extension_mismatch_exe_with_wrong_mime():
 def test_no_mismatch_for_valid_pdf():
     result = detect_extension_mismatch(Path("tests/fixtures/safe.pdf"))
     assert result is False
+
+
+def test_detects_pdf_extension_with_wrong_magic(tmp_path):
+    file_path = tmp_path / "document.pdf"
+    file_path.write_bytes(b"plain text, not a PDF")
+
+    assert detect_extension_mismatch(file_path) is True
