@@ -1,10 +1,12 @@
+import os
 from pathlib import Path
 from typing import Optional
 
 from PyQt6.QtCore import QFileSystemWatcher, QSortFilterProxyModel, Qt, QTimer, QUrl
-from PyQt6.QtGui import QDesktopServices
+from PyQt6.QtGui import QDesktopServices, QFont, QFontDatabase
 from PyQt6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QComboBox,
     QFileDialog,
     QFrame,
@@ -78,7 +80,9 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("AttachmentGuard")
         self.resize(1280, 820)
         self.setMinimumSize(900, 620)
-        self.setStyleSheet(self._style_sheet())
+        font_family = self._load_ui_font()
+        self.setFont(QFont(font_family, 10))
+        self.setStyleSheet(self._style_sheet(font_family))
 
         central = QWidget(self)
         central.setObjectName("appRoot")
@@ -283,38 +287,63 @@ class MainWindow(QMainWindow):
         self.scan_manager.queue_size_changed.connect(self._on_queue_size_changed)
 
     @staticmethod
-    def _style_sheet() -> str:
-        return """
-            QWidget#appRoot { background: #f4f7fb; color: #17243b; font-family: "Segoe UI"; font-size: 10pt; }
-            QLabel#brandMark { background: #1959c7; color: white; border-radius: 13px; font-size: 16pt; font-weight: 700; }
-            QLabel#appTitle { color: #14213a; font-size: 21pt; font-weight: 700; }
-            QLabel#mutedText { color: #75839a; font-size: 9pt; }
-            QLabel#sectionTitle { color: #182743; font-size: 12pt; font-weight: 700; }
-            QLabel#folderPath { color: #33425c; font-size: 10pt; }
-            QLabel#engineBadge { background: #edf1f7; color: #627087; border-radius: 12px; padding: 7px 12px; font-size: 9pt; font-weight: 600; }
-            QLabel#engineBadge[clamavEnabled="true"] { background: #e6f6ef; color: #16794d; }
-            QFrame#surfaceCard, QFrame#metricCard, QFrame#detailCard { background: white; border: 1px solid #e3e9f2; border-radius: 12px; }
-            QFrame#metricCard { min-height: 82px; }
-            QLabel#metricCaption { color: #75839a; font-size: 9pt; }
-            QLabel#metricValue { color: #17243b; font-size: 22pt; font-weight: 700; }
-            QLabel#metricValue[sentiment="safe"] { color: #16835d; }
-            QLabel#metricValue[sentiment="warning"] { color: #bd7411; }
-            QLabel#metricValue[sentiment="danger"] { color: #c23b45; }
-            QLineEdit#searchInput, QComboBox#verdictFilter { background: white; border: 1px solid #dce4ef; border-radius: 8px; padding: 8px 10px; color: #263650; }
-            QLineEdit#searchInput:focus, QComboBox#verdictFilter:focus { border: 1px solid #4b83dc; }
-            QPushButton { border-radius: 8px; padding: 9px 14px; font-weight: 600; }
-            QPushButton#primaryButton { background: #1959c7; color: white; border: 1px solid #1959c7; }
-            QPushButton#primaryButton:hover { background: #124ba9; }
-            QPushButton#secondaryButton { background: white; color: #34445d; border: 1px solid #dce4ef; }
-            QPushButton#secondaryButton:hover { background: #f2f6fc; }
-            QPushButton:disabled { background: #eef1f5; color: #a2adbd; border-color: #e5e9ef; }
-            QTableView#resultsTable { background: white; alternate-background-color: #f8fafd; border: 1px solid #e3e9f2; border-radius: 10px; selection-background-color: #e8f0ff; selection-color: #17243b; }
-            QTableView#resultsTable::item { padding: 5px 8px; border: none; }
-            QHeaderView::section { background: #f7f9fc; color: #718099; border: none; border-bottom: 1px solid #e3e9f2; padding: 10px 8px; font-weight: 600; }
-            QLabel#detailTitle { color: #263650; font-weight: 700; }
-            QProgressBar#scanProgress { background: #e7edf5; border: none; border-radius: 4px; height: 8px; text-align: center; }
-            QProgressBar#scanProgress::chunk { background: #3775d4; border-radius: 4px; }
-            QStatusBar#statusBar { background: transparent; color: #718099; }
+    def _load_ui_font() -> str:
+        preferred = ("Segoe UI", "Arial", "Tahoma")
+        installed = {family.casefold(): family for family in QFontDatabase.families()}
+        for family in preferred:
+            if family.casefold() in installed:
+                return installed[family.casefold()]
+
+        font_directory = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
+        for filename, family in (
+            ("segoeui.ttf", "Segoe UI"),
+            ("arial.ttf", "Arial"),
+            ("tahoma.ttf", "Tahoma"),
+        ):
+            font_path = font_directory / filename
+            if font_path.is_file():
+                font_id = QFontDatabase.addApplicationFont(str(font_path))
+                if font_id >= 0:
+                    loaded = QFontDatabase.applicationFontFamilies(font_id)
+                    if loaded:
+                        return loaded[0]
+
+        app = QApplication.instance()
+        return app.font().family() if app is not None else "Sans Serif"
+
+    @staticmethod
+    def _style_sheet(font_family: str = "Segoe UI") -> str:
+        return f"""
+            QWidget#appRoot {{ background: #f4f7fb; color: #17243b; font-family: "{font_family}"; font-size: 10pt; }}
+            QLabel#brandMark {{ background: #1959c7; color: white; border-radius: 13px; font-size: 16pt; font-weight: 700; }}
+            QLabel#appTitle {{ color: #14213a; font-size: 21pt; font-weight: 700; }}
+            QLabel#mutedText {{ color: #75839a; font-size: 9pt; }}
+            QLabel#sectionTitle {{ color: #182743; font-size: 12pt; font-weight: 700; }}
+            QLabel#folderPath {{ color: #33425c; font-size: 10pt; }}
+            QLabel#engineBadge {{ background: #edf1f7; color: #627087; border-radius: 12px; padding: 7px 12px; font-size: 9pt; font-weight: 600; }}
+            QLabel#engineBadge[clamavEnabled="true"] {{ background: #e6f6ef; color: #16794d; }}
+            QFrame#surfaceCard, QFrame#metricCard, QFrame#detailCard {{ background: white; border: 1px solid #e3e9f2; border-radius: 12px; }}
+            QFrame#metricCard {{ min-height: 82px; }}
+            QLabel#metricCaption {{ color: #75839a; font-size: 9pt; }}
+            QLabel#metricValue {{ color: #17243b; font-size: 22pt; font-weight: 700; }}
+            QLabel#metricValue[sentiment="safe"] {{ color: #16835d; }}
+            QLabel#metricValue[sentiment="warning"] {{ color: #bd7411; }}
+            QLabel#metricValue[sentiment="danger"] {{ color: #c23b45; }}
+            QLineEdit#searchInput, QComboBox#verdictFilter {{ background: white; border: 1px solid #dce4ef; border-radius: 8px; padding: 8px 10px; color: #263650; }}
+            QLineEdit#searchInput:focus, QComboBox#verdictFilter:focus {{ border: 1px solid #4b83dc; }}
+            QPushButton {{ border-radius: 8px; padding: 9px 14px; font-weight: 600; }}
+            QPushButton#primaryButton {{ background: #1959c7; color: white; border: 1px solid #1959c7; }}
+            QPushButton#primaryButton:hover {{ background: #124ba9; }}
+            QPushButton#secondaryButton {{ background: white; color: #34445d; border: 1px solid #dce4ef; }}
+            QPushButton#secondaryButton:hover {{ background: #f2f6fc; }}
+            QPushButton:disabled {{ background: #eef1f5; color: #a2adbd; border-color: #e5e9ef; }}
+            QTableView#resultsTable {{ background: white; alternate-background-color: #f8fafd; border: 1px solid #e3e9f2; border-radius: 10px; selection-background-color: #e8f0ff; selection-color: #17243b; }}
+            QTableView#resultsTable::item {{ padding: 5px 8px; border: none; }}
+            QHeaderView::section {{ background: #f7f9fc; color: #718099; border: none; border-bottom: 1px solid #e3e9f2; padding: 10px 8px; font-weight: 600; }}
+            QLabel#detailTitle {{ color: #263650; font-weight: 700; }}
+            QProgressBar#scanProgress {{ background: #e7edf5; border: none; border-radius: 4px; height: 8px; text-align: center; }}
+            QProgressBar#scanProgress::chunk {{ background: #3775d4; border-radius: 4px; }}
+            QStatusBar#statusBar {{ background: transparent; color: #718099; }}
         """
 
     @staticmethod
