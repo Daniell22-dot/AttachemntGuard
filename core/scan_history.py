@@ -148,9 +148,12 @@ def get_scans_by_verdict(
         conn.close()
 
 
-def get_recent_scans(limit: int = 50) -> List[Dict[str, Any]]:
+def get_recent_scans(
+    limit: int = 50,
+    db_path: Optional[Path] = None,
+) -> List[Dict[str, Any]]:
     """Retrieve most recent scans."""
-    conn = _get_connection()
+    conn = _get_connection(db_path or RESULTS_DB)
     try:
         cursor = conn.cursor()
         cursor.execute(
