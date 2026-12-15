@@ -56,3 +56,23 @@ def test_scan_result_includes_archive_member_details():
 
     assert result["archive_inspection"]["inspected_members"] >= 0
     assert isinstance(result["archive_inspection"]["findings"], list)
+
+
+def test_oversized_file_is_quarantined_without_persistence_content_scan(tmp_path):
+    oversized = tmp_path / "large.mp4"
+    oversized.write_bytes(b"safe content beyond the configured limit")
+    policy = {
+        "max_file_size_mb": 0,
+        "max_archive_depth": 2,
+        "max_archive_entries": 1000,
+        "max_compression_ratio": 100,
+        "allowed_extensions": [".mp4"],
+        "blocked_extensions": [],
+        "deobfuscation": {"enabled": False},
+    }
+
+    result = scan_file(oversized, policy=policy)
+
+    assert result["verdict"] == "QUARANTINE"
+    assert result["persistence_scan"]["status"] == "skipped"
+    assert not result["persistence_hits"]
