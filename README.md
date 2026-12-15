@@ -132,6 +132,16 @@ python -m pytest -q
 
 The source build uses PyQt6, YARA, PyYAML, and pytest. Released ZIPs are built with PyInstaller and already include everything needed to run.
 
+### Build a Windows installer
+
+Install Inno Setup 6 and the Python dependencies, then run this from PowerShell:
+
+```powershell
+.\build_release.ps1
+```
+
+The script runs the tests, packages the GUI and CLI with PyInstaller, and compiles the Inno Setup installer. The installer is written to `dist\installer\AttachmentGuard-Setup-0.3.0-x64.exe`. To set a different installer version, pass `-Version`, for example `.\build_release.ps1 -Version 0.3.1`.
+
 ## License
 
 Licensed under the Apache License, Version 2.0. See `LICENSE` for the full text.
