@@ -99,7 +99,7 @@ ClamAV is off by default. To enable it:
 3. Set `enabled = true` in that file.
 4. Restart AttachmentGuard.
 
-Leave the executable paths empty to auto-discover `clamdscan` or `clamscan`. A detection blocks the file. Missing signatures, timeouts, or scanner errors quarantine the file with an explanation; a local block is never downgraded.
+Leave the executable paths empty to auto-discover `clamd`, `clamdscan`, and `clamscan`. With ClamAV enabled, `managed_daemon = true` starts a loopback-only `clamd` process for the app session and shuts it down when the app exits. It uses additional memory but avoids reloading the signature database for every file. A detection blocks the file. Missing signatures, timeouts, or scanner errors quarantine the file with an explanation; a local block is never downgraded.
 
 ## Limitations
 

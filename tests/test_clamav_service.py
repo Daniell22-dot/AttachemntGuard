@@ -139,6 +139,8 @@ def test_config_defaults_to_disabled(tmp_path):
     config = load_clamav_config(tmp_path / "missing.ini")
 
     assert config.enabled is False
+    assert config.managed_daemon is False
+    assert config.clamd_path == "clamd"
     assert config.clamdscan_path == "clamdscan"
     assert config.clamscan_path == "clamscan"
     assert config.timeout_seconds == 60
@@ -149,9 +151,12 @@ def test_config_reads_enabled_settings(tmp_path):
     config_file.write_text(
         "[clamav]\n"
         "enabled = true\n"
+        "clamd_path = clamd\n"
         "clamdscan_path = clamdscan\n"
         "clamscan_path = clamscan\n"
+        "database_directory = /opt/clamav/database\n"
         "prefer_daemon = false\n"
+        "managed_daemon = true\n"
         "timeout_seconds = 5\n"
         "max_file_size_mb = 3\n",
         encoding="utf-8",
@@ -160,6 +165,8 @@ def test_config_reads_enabled_settings(tmp_path):
     config = load_clamav_config(config_file)
 
     assert config.enabled is True
+    assert config.managed_daemon is True
+    assert config.database_directory == "/opt/clamav/database"
     assert config.prefer_daemon is False
     assert config.timeout_seconds == 5
     assert config.max_file_size_mb == 3
@@ -183,6 +190,7 @@ def test_build_service_can_be_forced_on(tmp_path, monkeypatch):
     service = build_clamav_service(config_file, enabled=True)
 
     assert service is not None
+    assert service.clamd_path == "/opt/clamav/clamd"
     assert service.clamdscan_path == "/opt/clamav/clamdscan"
     assert service.clamscan_path == "/opt/clamav/clamscan"
 
@@ -267,3 +275,25 @@ def test_unconfigured_daemon_falls_back_to_clamscan(safe_txt, monkeypatch):
 
     assert result.engine == "clamscan"
     assert result.verdict == "ALLOW"
+
+
+def test_managed_daemon_scan_uses_its_loopback_config(safe_txt, tmp_path, monkeypatch):
+    service = ClamAvService(
+        ClamAvConfig(managed_daemon=True),
+        daemon_config_path=tmp_path / "clamd.conf",
+    )
+    service._daemon_port = 34567
+    monkeypatch.setattr(service, "_ensure_managed_daemon", lambda: True)
+    commands = []
+
+    def fake_run(command, **kwargs):
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0, "OK", "")
+
+    monkeypatch.setattr("core.clamav_service.subprocess.run", fake_run)
+
+    result = service.scan(safe_txt)
+
+    assert result.engine == "clamdscan"
+    assert result.verdict == "ALLOW"
+    assert f"--config-file={service.daemon_config_path}" in commands[0]
