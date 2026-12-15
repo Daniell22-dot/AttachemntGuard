@@ -11,7 +11,7 @@ from .deobfuscation_heuristics import (
 )
 from .file_type_service import detect_extension_mismatch, sniff
 from .hash_service import file_info
-from .persistence_service import scan_file_binary_strings, scan_file_text
+from .persistence_service import scan_file_persistence
 from .policy_service import check_extension, check_size, load_policy
 from .yara_service import scan_with_yara
 from .zip_inspector import scan_zip
@@ -159,6 +159,7 @@ def scan_file(
         "sniff": {},
         "extension_policy": {},
         "persistence_hits": [],
+        "persistence_scan": {},
         "zip_scan": {},
         "deobfuscation": {},
         "archive_inspection": {},
@@ -220,10 +221,41 @@ def scan_file(
         if zip_result.get("total_entries", 0) > int(policy.get("max_archive_entries", 1000)):
             _elevate(result, "QUARANTINE", "Archive entry count exceeds policy")
 
-    hits = sorted(set(scan_file_text(path) + scan_file_binary_strings(path)))
-    result["persistence_hits"] = hits
-    if hits:
-        _elevate(result, "BLOCK", f"Persistence indicators: {', '.join(hits)}")
+    persistence_limit = int(
+        policy.get("max_file_size_mb", 25) * 1024 * 1024
+    )
+    try:
+        hits, skipped = scan_file_persistence(
+            path,
+            max_bytes=persistence_limit,
+            size_bytes=int(result["size_bytes"]),
+        )
+    except OSError as exc:
+        result["persistence_scan"] = {
+            "status": "error",
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+        _elevate(result, "QUARANTINE", "Persistence indicator scan failed")
+    else:
+        if skipped:
+            result["persistence_scan"] = {
+                "status": "skipped",
+                "reason": "File exceeds the configured maximum scan size",
+            }
+            _elevate(
+                result,
+                "QUARANTINE",
+                "Persistence indicator scan skipped because file exceeds the configured size limit",
+            )
+        else:
+            result["persistence_scan"] = {"status": "complete"}
+            result["persistence_hits"] = sorted(set(hits))
+            if hits:
+                _elevate(
+                    result,
+                    "BLOCK",
+                    f"Persistence indicators: {', '.join(result['persistence_hits'])}",
+                )
 
     _apply_heuristics(result, path, policy)
 
