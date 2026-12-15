@@ -46,3 +46,14 @@ def test_handles_corrupt_zip():
 def test_handles_unreadable_zip_without_crashing():
     result = scan_zip(Path("tests/fixtures/corrupt.zip"))
     assert result["errors"]
+
+
+def test_rejects_absolute_and_drive_paths(tmp_path):
+    target = tmp_path / "path-absolute.zip"
+    with zipfile.ZipFile(target, "w") as zf:
+        zf.writestr("C:\\Windows\\system.ini", "data")
+        zf.writestr("/etc/passwd", "data")
+
+    result = scan_zip(target)
+
+    assert sum("Suspicious path" in item for item in result["suspicious"]) >= 2
