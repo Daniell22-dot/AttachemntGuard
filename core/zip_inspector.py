@@ -1,8 +1,21 @@
 import zipfile
+import re
 from pathlib import Path
 from typing import Dict, List, Optional
 
 BAD_EXTS = {'.exe', '.scr', '.msi', '.bat', '.cmd', '.ps1', '.vbs', '.js', '.jar', '.hta'}
+_DRIVE_PATH = re.compile(r"^[A-Za-z]:")
+_CONTROL_CHARACTER = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _is_suspicious_archive_path(name: str) -> bool:
+    normalized = name.replace("\\", "/")
+    if normalized.startswith("/") or _DRIVE_PATH.match(normalized):
+        return True
+    if _CONTROL_CHARACTER.search(name):
+        return True
+    parts = [part for part in normalized.split("/") if part]
+    return ".." in parts
 
 
 def scan_zip(path, max_entries=1000, max_depth=2, max_compression_ratio=100):
@@ -40,8 +53,7 @@ def scan_zip(path, max_entries=1000, max_depth=2, max_compression_ratio=100):
                     name = e.filename
                     result['entries'].append(name)
 
-                    normalized = name.replace(chr(92), '/')
-                    if '..' in normalized or name.startswith('/') or ':' in name:
+                    if _is_suspicious_archive_path(name):
                         result['suspicious'].append(f'Suspicious path: {name}')
                         continue
 
@@ -89,8 +101,7 @@ def scan_zip(path, max_entries=1000, max_depth=2, max_compression_ratio=100):
                         name = e.filename
                         result['entries'].append(name)
 
-                        normalized = name.replace(chr(92), '/')
-                        if '..' in normalized or name.startswith('/') or ':' in name:
+                        if _is_suspicious_archive_path(name):
                             result['suspicious'].append(f'Suspicious path: {name}')
                             continue
 

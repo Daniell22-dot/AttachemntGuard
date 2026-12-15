@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Optional
 
-from PyQt6.QtCore import QFileSystemWatcher, QUrl
+from PyQt6.QtCore import QFileSystemWatcher, QTimer, QUrl
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
 
 from core.clamav_service import build_clamav_service
 from core.paths import resource_dir, user_data_dir
+from core.scan_history import get_recent_scans
 from ui.scan_table_model import ScanTableModel
 from workers.scan_manager import ScanManager
 
@@ -39,6 +40,8 @@ class MainWindow(QMainWindow):
         self.log_path = self.data_dir / "logs" / "attachmentguard.log"
         self._known_files: set[str] = set()
         self._retired_paths: set[str] = set()
+        self._pending_folder_paths: set[str] = set()
+        self._pending_file_paths: set[str] = set()
 
         self.setWindowTitle("AttachmentGuard")
         self.resize(1100, 650)
@@ -78,6 +81,15 @@ class MainWindow(QMainWindow):
         self.table_view.verticalHeader().setVisible(False)
         layout.addWidget(self.table_view)
 
+        self._watch_timer = QTimer(self)
+        self._watch_timer.setSingleShot(True)
+        self._watch_timer.setInterval(500)
+        self._watch_timer.timeout.connect(self._flush_watcher_queue)
+        self._file_watch_timer = QTimer(self)
+        self._file_watch_timer.setSingleShot(True)
+        self._file_watch_timer.setInterval(500)
+        self._file_watch_timer.timeout.connect(self._flush_file_queue)
+
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
         layout.addWidget(self.progress_bar)
@@ -101,6 +113,7 @@ class MainWindow(QMainWindow):
         self.status_bar = QStatusBar()
         self.setStatusBar(self.status_bar)
         self.status_bar.showMessage("Ready")
+        self._load_scan_history()
 
         self._watcher = QFileSystemWatcher(self)
         self._watcher.directoryChanged.connect(self._on_directory_changed)
@@ -141,13 +154,54 @@ class MainWindow(QMainWindow):
         self.status_bar.showMessage(f"Monitoring: {folder_path}")
 
     def _on_directory_changed(self, path: str) -> None:
-        self.scan_manager.scan_folder(path)
+        self._pending_folder_paths.add(str(Path(path).resolve()))
+        self._watch_timer.start()
 
     def _on_file_changed(self, path: str) -> None:
         if path in self._retired_paths:
             return
-        self._watch_file(path)
-        self.scan_manager.start_scan(path)
+        resolved = str(Path(path).resolve())
+        self._pending_file_paths.add(resolved)
+        self._file_watch_timer.start()
+
+    def _flush_watcher_queue(self) -> None:
+        folders = set(self._pending_folder_paths)
+        self._pending_folder_paths.clear()
+        for folder in folders:
+            self.scan_manager.scan_folder(folder)
+
+    def _flush_file_queue(self) -> None:
+        if not self._pending_file_paths:
+            return
+        paths = set(self._pending_file_paths)
+        self._pending_file_paths.clear()
+        for path in paths:
+            if path in self._retired_paths:
+                continue
+            self._watch_file(path)
+            self.scan_manager.start_scan(path)
+
+    def _load_scan_history(self) -> None:
+        try:
+            for row in reversed(get_recent_scans(limit=50)):
+                reasons = [reason for reason in str(row.get("reasons") or "").split("|") if reason]
+                self.table_model.add_result(
+                    {
+                        "file": row.get("file_name", "unknown"),
+                        "file_path": row.get("file_path", ""),
+                        "verdict": row.get("verdict", "ALLOW"),
+                        "size_bytes": row.get("size_bytes", 0),
+                        "sha256": row.get("sha256", ""),
+                        "detected_mime_type": row.get("detected_mime_type", "unknown"),
+                        "reasons": reasons,
+                        "scanned_at": row.get("scanned_at", ""),
+                        "quarantined": bool(row.get("quarantine")),
+                        "quarantine_path": row.get("quarantine") or "",
+                        "report_path": row.get("report_path") or "",
+                    }
+                )
+        except Exception:
+            self.status_bar.showMessage("Scan history could not be loaded")
 
     def _on_folder_scan_finished(self, folder: str, files: list) -> None:
         self._watch_directory(folder)

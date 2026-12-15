@@ -64,8 +64,21 @@ def detect_extension_mismatch(path: Path) -> bool:
     info = sniff(path)
     ext = info['ext']
     mime = info['mime']
+    if info.get('error'):
+        return False
+
     if ext == '.exe' and mime != 'application/x-dosexec':
         return True
     if mime == 'application/x-dosexec' and ext not in ('.exe', '.scr'):
+        return True
+    if ext == '.pdf' and mime != 'application/pdf':
+        return True
+    if ext == '.png' and mime != 'image/png':
+        return True
+    if ext in ('.jpg', '.jpeg') and mime != 'image/jpeg':
+        return True
+    if ext == '.zip' and mime != 'application/zip':
+        return True
+    if ext in ('.docx', '.xlsx') and mime != 'application/zip':
         return True
     return False

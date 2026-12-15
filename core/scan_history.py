@@ -17,10 +17,18 @@ def _get_connection(db_path: Path = RESULTS_DB) -> sqlite3.Connection:
 def _init_db(conn: sqlite3.Connection) -> None:
     """Create tables if they don't exist."""
     cursor = conn.cursor()
+    existing = cursor.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'scans'"
+    ).fetchone()
+    if existing and "UNIQUE" in str(existing[0]).upper():
+        cursor.execute("DROP INDEX IF EXISTS idx_scans_verdict")
+        cursor.execute("DROP INDEX IF EXISTS idx_scans_sha256")
+        cursor.execute("DROP INDEX IF EXISTS idx_scans_scanned_at")
+        cursor.execute("ALTER TABLE scans RENAME TO scans_legacy")
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS scans (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            sha256 TEXT UNIQUE NOT NULL,
+            sha256 TEXT NOT NULL,
             file_name TEXT NOT NULL,
             file_path TEXT NOT NULL,
             verdict TEXT NOT NULL,
@@ -33,6 +41,20 @@ def _init_db(conn: sqlite3.Connection) -> None:
             report_path TEXT DEFAULT NULL
         )
     """)
+    if existing and "UNIQUE" in str(existing[0]).upper():
+        cursor.execute("""
+            INSERT INTO scans (
+                sha256, file_name, file_path, verdict, detected_mime_type,
+                size_bytes, reasons, scanned_at, scanner_version,
+                quarantine, report_path
+            )
+            SELECT
+                sha256, file_name, file_path, verdict, detected_mime_type,
+                size_bytes, reasons, scanned_at, scanner_version,
+                quarantine, report_path
+            FROM scans_legacy
+        """)
+        cursor.execute("DROP TABLE scans_legacy")
     cursor.execute("""
         CREATE INDEX IF NOT EXISTS idx_scans_verdict ON scans(verdict)
     """)
@@ -64,14 +86,15 @@ def record_scan(
     scanner_version: str = "0.1.0",
     quarantine: Optional[str] = None,
     report_path: Optional[str] = None,
+    db_path: Optional[Path] = None,
 ) -> None:
     """Record a scan result in the history database."""
-    conn = _get_connection()
+    conn = _get_connection(db_path or RESULTS_DB)
     try:
         _init_db(conn)
         cursor = conn.cursor()
         cursor.execute(
-            """INSERT OR REPLACE INTO scans
+            """INSERT INTO scans
                (sha256, file_name, file_path, verdict, detected_mime_type,
                 size_bytes, reasons, scanned_at, scanner_version,
                 quarantine, report_path)

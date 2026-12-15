@@ -90,20 +90,14 @@ class ScanManager(QObject):
         for slot in list(self._active):
             slot.worker.cancel()
             slot.thread.quit()
-        for slot in list(self._active):
-            if slot.thread.wait(5000):
-                continue
-            if slot in self._active:
-                self._active.remove(slot)
-            self._draining.append(slot)
+        self._draining.extend(slot for slot in self._active if not slot.done)
         self._active.clear()
 
         if self._folder_slot is not None:
             slot = self._folder_slot
             slot.worker.cancel()
             slot.thread.quit()
-            if not slot.thread.wait(5000):
-                self._draining.append(slot)
+            self._draining.append(slot)
             self._folder_slot = None
 
         self._pending_folders.clear()

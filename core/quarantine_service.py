@@ -55,8 +55,6 @@ def quarantine_file(path, quarantine_dir, scan_result) -> Optional[str]:
 
         dest = quarantine_dir / uuid_name
 
-        shutil.move(str(path), str(dest))
-
         sidecar: Dict[str, object] = {
             'original_filename': orig_str,
             'original_path': str(path),
@@ -66,8 +64,18 @@ def quarantine_file(path, quarantine_dir, scan_result) -> Optional[str]:
             'scanner_version': scan_result.get('scanner_version'),
         }
         sidecar_path = quarantine_dir / f'{uuid_name}.json'
-        with open(sidecar_path, 'w', encoding='utf-8') as f:
-            json.dump(sidecar, f, indent=2)
+
+        shutil.move(str(path), str(dest))
+        try:
+            temp_sidecar = sidecar_path.with_suffix(sidecar_path.suffix + ".tmp")
+            temp_sidecar.write_text(json.dumps(sidecar, indent=2) + "\n", encoding="utf-8")
+            temp_sidecar.replace(sidecar_path)
+        except (PermissionError, OSError):
+            try:
+                shutil.move(str(dest), str(path))
+            except (PermissionError, shutil.Error, OSError) as rollback_error:
+                logger.error("Quarantine rollback failed for %s: %s", path, rollback_error)
+            raise
 
         return str(dest)
     except (PermissionError, shutil.Error, OSError) as e:
@@ -168,6 +176,7 @@ def restore_quarantined_file(
         return result
 
     target.parent.mkdir(parents=True, exist_ok=True)
+    backup: Optional[Path] = None
     if target.exists() and overwrite:
         stamp = (
             datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -176,12 +185,27 @@ def restore_quarantined_file(
         backup = target.with_name(f"{target.name}.overwritten-{stamp}")
         shutil.move(str(target), str(backup))
 
-    shutil.move(str(payload), str(target))
-    sidecar["restored_at_utc"] = datetime.now(timezone.utc).isoformat()
-    sidecar["restored_to"] = str(target)
-    sidecar["restore_verified_sha256"] = actual_hash
-    temp_sidecar = sidecar_path.with_suffix(sidecar_path.suffix + ".tmp")
-    temp_sidecar.write_text(json.dumps(sidecar, indent=2) + "\n", encoding="utf-8")
-    temp_sidecar.replace(sidecar_path)
+    try:
+        shutil.move(str(payload), str(target))
+    except (PermissionError, shutil.Error, OSError):
+        if backup is not None:
+            shutil.move(str(backup), str(target))
+        raise
+
+    try:
+        sidecar["restored_at_utc"] = datetime.now(timezone.utc).isoformat()
+        sidecar["restored_to"] = str(target)
+        sidecar["restore_verified_sha256"] = actual_hash
+        temp_sidecar = sidecar_path.with_suffix(sidecar_path.suffix + ".tmp")
+        temp_sidecar.write_text(json.dumps(sidecar, indent=2) + "\n", encoding="utf-8")
+        temp_sidecar.replace(sidecar_path)
+    except (PermissionError, OSError):
+        try:
+            shutil.move(str(target), str(payload))
+            if backup is not None:
+                shutil.move(str(backup), str(target))
+        except (PermissionError, shutil.Error, OSError) as rollback_error:
+            logger.error("Restore rollback failed for %s: %s", qid, rollback_error)
+        raise
     logger.info("Restored %s to %s", qid, target)
     return result

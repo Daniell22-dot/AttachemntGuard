@@ -10,7 +10,8 @@ if str(_BOOTSTRAP_ROOT) not in sys.path:
 from core.clamav_service import build_clamav_service
 from core.paths import resource_dir, user_data_dir
 from core.quarantine_service import quarantine_file, restore_quarantined_file
-from core.report_writer import write_report
+from core.report_writer import append_log, write_report
+from core.scan_history import record_scan
 from core.scanner import scan_file
 
 ROOT = resource_dir()
@@ -135,6 +136,20 @@ def main(argv=None):
         report_path = write_report(report, report_dir)
         if report_path:
             report["report_path"] = report_path
+        append_log(report, DATA_DIR / "logs" / "attachmentguard.log")
+        record_scan(
+            sha256=report.get("sha256", ""),
+            file_name=report.get("file", Path(path_value).name),
+            file_path=report.get("file_path", report.get("path", str(path_value))),
+            verdict=report.get("verdict", "UNKNOWN"),
+            detected_mime_type=report.get("detected_mime_type", "unknown"),
+            size_bytes=int(report.get("size_bytes", 0) or 0),
+            reasons=list(report.get("reasons", [])),
+            scanned_at=report.get("scanned_at", ""),
+            scanner_version=report.get("scanner_version", "0.3.0"),
+            quarantine=report.get("quarantine_path") or None,
+            report_path=report.get("report_path"),
+        )
         results.append(report)
 
         if not args.json:
