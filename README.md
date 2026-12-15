@@ -60,6 +60,8 @@ AttachmentGuard never opens or runs a scanned file. It inspects files statically
 
 If a check cannot complete for a risky file, the app fails closed: it quarantines the file instead of allowing it.
 
+Files larger than the configured size limit are quarantined. To avoid expensive content reads, raw persistence-indicator checks are skipped for those files and the reason is included in the report.
+
 ## Where files go
 
 AttachmentGuard stores its data outside the program folder so it works when installed in a protected location.
